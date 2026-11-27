@@ -404,6 +404,36 @@ TEST_CASE("S3 exclusive create answered 409 ConditionalRequestConflict", "[httpf
 	}
 }
 
+TEST_CASE("S3 exclusive multipart create answered 409: the completion is not sent again",
+          "[httpfs][s3][exclusive-create]") {
+	// AWS asks for a new CreateMultipartUpload after a completion's 409 ConditionalRequestConflict, which a resend of
+	// the completion cannot do: with retries enabled, the completion is sent once, and the upload session decides
+	for (auto other_writer : {false, true}) {
+		INFO("other_writer=" << other_writer);
+		ConditionalS3Server server;
+		ExclusiveCreateTest test(server, 2);
+		auto handle = test.Open(NullIfExists());
+		if (other_writer) {
+			server.SetObject("theirs", "another-token");
+		}
+		server.Update([&](MockS3ConditionalState &state) { state.conflict_answers = 1; });
+		auto message =
+		    RequireError([&]() { ExclusiveCreateTest::Write(*handle, ExclusiveCreateTest::Multipart('k')); });
+		REQUIRE(server.Count("POST", "uploadId") == 1);
+		REQUIRE(server.Count("POST", "uploadId", 409) == 1);
+		if (other_writer) {
+			REQUIRE(StringUtil::Contains(message, "for exclusive create: it already exists"));
+			REQUIRE(server.Body() == "theirs");
+		} else {
+			REQUIRE(StringUtil::Contains(message, "409"));
+			REQUIRE_FALSE(server.Exists());
+		}
+		// A definitive failure: the upload is aborted
+		REQUIRE(server.Count("DELETE", "uploadId") == 1);
+		REQUIRE(server.OpenUploads() == 0);
+	}
+}
+
 TEST_CASE("S3 exclusive create whose resent PUT finds another writer's object", "[httpfs][s3][exclusive-create]") {
 	// The first PUT goes through and its answer is lost; before it is resent, a writer without EXCLUSIVE_CREATE
 	// replaces the object. The token is not ours: "exists", not success.

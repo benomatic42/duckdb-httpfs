@@ -694,11 +694,13 @@ static bool IsS3RequestTimeoutError(const ErrorData &error) {
 	return S3XMLResponseParser::TryParseError(body_entry->second, s3_error) && s3_error.code == "RequestTimeout";
 }
 
-// AWS answers overlapping conditional writes of one key with 409 ConditionalRequestConflict and asks to send the
-// request again: a conditional publish (If-None-Match, an exclusive create) is safe to send again, because the
-// condition still holds it back if another writer has published in the meantime
+// AWS answers overlapping conditional writes of one key with 409 ConditionalRequestConflict. For PutObject it asks
+// to send the request again, which is safe: the condition still holds it back if another writer has published in
+// the meantime. For CompleteMultipartUpload it asks for a new CreateMultipartUpload and all parts again, which a
+// resend of the completion cannot do, so that 409 is the upload session's to handle.
 static bool IsConditionalWriteConflict(const S3RequestData &request_data, const HTTPResponse &response) {
-	if (response.status != HTTPStatusCode::Conflict_409 || !request_data.headers.HasHeader("If-None-Match")) {
+	if (request_data.operation != S3RequestOperation::PUT_OBJECT || response.status != HTTPStatusCode::Conflict_409 ||
+	    !request_data.headers.HasHeader("If-None-Match")) {
 		return false;
 	}
 	S3XMLError error;
